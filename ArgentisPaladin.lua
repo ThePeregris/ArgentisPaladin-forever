@@ -4,20 +4,12 @@
 -- Target:  WoW Forever (UI da familia Mainline, Lua 5.1, Interface 16001)
 -- Requires: ArgentisCore 1.13-forever+
 --
--- POR QUE A ARQUITETURA MUDOU
--- No Vanilla 1.12 um addon podia chamar CastSpellByName()/SpellTargetUnit() dentro de
--- um slash command e decidir a rotacao lendo mana, vida e buffs/debuffs. No cliente do
--- Forever o lancamento de feiticos so pode partir de codigo SEGURO (macros e botoes
--- seguros), e dados de combate podem chegar como valores "secret".
---
--- Esta versao gera MACROS com condicionais nativos e as entrega a botoes seguros
--- (SecureActionButtonTemplate, type="macro"). Chame cada atalho com:
---     /click ArgentisPaladinRet     (Shortcut 1)
---     /click ArgentisPaladinProt    (Shortcut 2)
---     /click ArgentisPaladinHoly    (Shortcut 3)
---     /click ArgentisPaladinUtil    (Auras / Righteous Fury)
--- A prioridade e' a ordem das linhas; o que nao esta pronto falha em silencio.
--- O que dependia de LER mana, HP% ou buffs agora e' feito por modificadores.
+-- Correcoes aplicadas nesta revisao:
+--   * PLAIN agora inclui nomod:ctrl ("nomod:alt,nomod:shift,nomod:ctrl") para que segurar Ctrl
+--     reserve a tecla exclusivamente para Holy Strike (Ret) e Consecration (Prot).
+--   * Guardas defensivas para Argentis.Core e Argentis.UI (evita abortar se o Core falhar).
+--   * Known() protege Core.FindSpellId com pcall.
+--   * Paladin.RebuildMacros() executa cada builder com pcall e exibe erro no chat se falhar.
 
 Argentis = Argentis or {}
 Argentis.Paladin = Argentis.Paladin or {}
@@ -78,9 +70,14 @@ end
 local Seen = {}
 
 local function Known(spellName)
-    local ok = Core.FindSpellId(spellName) ~= nil
-    Seen[spellName] = ok
-    return ok
+    if not spellName or not (Core and Core.FindSpellId) then
+        if spellName then Seen[spellName] = false end
+        return false
+    end
+    local ok, id = pcall(Core.FindSpellId, spellName)
+    local found = ok and id ~= nil
+    Seen[spellName] = found
+    return found
 end
 
 -- alts = { {condicoes, feitico}, ... }  ->  "/cast [c1] A; [c2] B"
@@ -110,8 +107,9 @@ local function Cast(lines, cond, spell)
     CastAlt(lines, { { cond, spell } })
 end
 
--- Condicoes das linhas de rotacao: ALT reserva a tecla para o Smart Buff, SHIFT para seals/curas.
-local PLAIN = "nomod:alt,nomod:shift"
+-- Condicoes das linhas de rotacao: ALT reserva a tecla para o Smart Buff,
+-- SHIFT para seals/curas e CTRL para Holy Strike (Ret) / Consecration (Prot).
+local PLAIN = "nomod:alt,nomod:shift,nomod:ctrl"
 
 -- ALT = Smart Buff (mouseover amigo > voce). CTRL+ALT = Greater Blessing.
 local function AddSmartBuff(lines, db)
@@ -254,8 +252,11 @@ function Paladin.RebuildMacros()
     pendingRebuild = false
     Seen = {}
     for key, builder in pairs(Builders) do
-        local text = builder()
-        if #text > MACRO_LIMIT then
+        local ok, text = pcall(builder)
+        if not ok or type(text) ~= "string" then
+            DEFAULT_CHAT_FRAME:AddMessage("|cffF58CBA[Argentis Paladin]|r Erro ao gerar macro " .. key .. ": " .. tostring(text))
+            text = ""
+        elseif #text > MACRO_LIMIT then
             DEFAULT_CHAT_FRAME:AddMessage("|cffF58CBA[Argentis Paladin]|r Macro " .. key ..
                 " ficou grande demais (" .. #text .. " caracteres).")
         end
@@ -331,6 +332,8 @@ local function MacroPreview(content, key, y)
 end
 
 local function BuildGeneralTab(content, db)
+    if not (UI and UI.CreateToggle and UI.CreateCycleButton) then return end
+
     UI.CreateToggle(content, "ArgentisPaladin_EnabledCheck", "Módulo Ativo", 4, -4,
         function() return db.Enabled end,
         function(v) db.Enabled = v; Paladin.RebuildMacros() end)
@@ -366,6 +369,8 @@ local function BuildGeneralTab(content, db)
 end
 
 local function BuildShortcut1Tab(content, db)
+    if not (UI and UI.CreateToggle and UI.CreateCycleButton) then return end
+
     UI.CreateToggle(content, "ArgentisPaladin_RetEnabledCheck", "Ativo", 4, -4,
         function() return db.Ret.Enabled end,
         function(v) db.Ret.Enabled = v; Paladin.RebuildMacros() end)
@@ -396,6 +401,8 @@ local function BuildShortcut1Tab(content, db)
 end
 
 local function BuildShortcut2Tab(content, db)
+    if not (UI and UI.CreateToggle) then return end
+
     UI.CreateToggle(content, "ArgentisPaladin_ProtEnabledCheck", "Ativo", 4, -4,
         function() return db.Prot.Enabled end,
         function(v) db.Prot.Enabled = v; Paladin.RebuildMacros() end)
@@ -417,6 +424,8 @@ local function BuildShortcut2Tab(content, db)
 end
 
 local function BuildShortcut3Tab(content, db)
+    if not (UI and UI.CreateToggle) then return end
+
     UI.CreateToggle(content, "ArgentisPaladin_HolyEnabledCheck", "Ativo", 4, -4,
         function() return db.Holy.Enabled end,
         function(v) db.Holy.Enabled = v; Paladin.RebuildMacros() end)
@@ -439,6 +448,10 @@ end
 
 local paladinPanel = nil
 local function TogglePaladinPanel()
+    if not (UI and UI.CreatePanel and UI.TogglePanel) then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffF58CBA[Argentis Paladin]|r ArgentisCore UI não disponível.")
+        return
+    end
     if not paladinPanel then
         paladinPanel = UI.CreatePanel("Argentis Paladin", ArgentisPalDB, {
             { title = "Geral",      build = BuildGeneralTab },
@@ -460,11 +473,22 @@ loadFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 
 loadFrame:SetScript("OnEvent", function(self, event, ...)
     if event == "PLAYER_ENTERING_WORLD" then
+        Core = Argentis.Core
+        UI = Argentis.UI
+        if not (Core and Core.ApplyDefaults) then
+            DEFAULT_CHAT_FRAME:AddMessage("|cffF58CBA[Argentis Paladin]|r Erro: ArgentisCore não foi carregado corretamente.")
+            return
+        end
+
         ArgentisPalDB = ArgentisPalDB or {}
         Core.ApplyDefaults(ArgentisPalDB, DEFAULTS)
 
-        Core.RegisterPanelCommand("paladin", TogglePaladinPanel)
-        Core.RegisterModuleCommand("ArgentisPaladin", "/ag paladin")
+        if Core.RegisterPanelCommand then
+            Core.RegisterPanelCommand("paladin", TogglePaladinPanel)
+        end
+        if Core.RegisterModuleCommand then
+            Core.RegisterModuleCommand("ArgentisPaladin", "/ag paladin")
+        end
 
         local _, class = UnitClass("player")
         if class ~= "PALADIN" then
