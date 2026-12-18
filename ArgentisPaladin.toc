@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: Argentis |cffF58CBAPaladin|r
+## Notes: Ret/Prot/Holy shortcut macros for WoW Forever (secure-button port)
+## Author: ThePeregris (port para WoW Forever)
+## Version: 2.1-forever
+## SavedVariables: ArgentisPalDB
+## Dependencies: ArgentisCore
+## DefaultState: enabled
+
+ArgentisPaladin.lua
